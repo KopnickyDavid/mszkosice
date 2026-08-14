@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+@theme {
+  /* DEFINÍCIA KOŠICKÝCH FARIEB (Tailwind v4 štýl) */
+  --color-kosice-navy: #051025;
+  --color-kosice-dark: #020814;
+  --color-kosice-yellow: #ffcc00;
+  --color-kosice-blue: #3b82f6;
+  --color-kosice-gray: #e2e8f0;
+
+  /* Mapovanie systémových farieb */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+}
+
+/* Nastavenie základných premenných */
+:root {
+  /* Zmenil som pozadie na tmavomodré, aby web nebol biely pri načítaní */
+  --background: #051025;
+  --foreground: #ffffff;
+}
+
+/* Vynútenie tmavého režimu, aby web nevyzeral zle, ak má niekto v systéme svetlý režim */
+@media (prefers-color-scheme: light) {
+  :root {
+    --background: #051025;
+    --foreground: #ffffff;
+  }
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  /* Použijeme fonty, ktoré sme si definovali v layout.tsx */
+  font-family: var(--font-inter), ui-sans-serif, system-ui;
+}
+
+.skip-link {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: 100;
+  transform: translateY(-200%);
+  background: var(--color-kosice-yellow);
+  color: var(--color-kosice-navy);
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  font-weight: 700;
+  transition: transform 150ms ease;
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
