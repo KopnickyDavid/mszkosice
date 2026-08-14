@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- standalone Node maintenance script */
 const { Pool } = require('pg');
 
 async function main() {

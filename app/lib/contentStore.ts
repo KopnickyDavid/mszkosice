@@ -5,6 +5,7 @@ import { Pool, PoolClient } from 'pg';
 import { ContentStore, DocumentItem, DocumentType, GalleryItem, NewsItem } from './types';
 
 const dataFile = path.join(process.cwd(), 'data', 'content.json');
+const initialSeedKey = 'initial-content-v1';
 
 let pool: Pool | null = null;
 let initialized = false;
@@ -24,7 +25,12 @@ function getPool(): Pool {
 }
 
 async function ensureSchema(client: PoolClient): Promise<void> {
-  await client.query(`
+  await client.query('BEGIN');
+
+  try {
+    // DDL is not safe when several Next.js workers initialize a brand-new DB simultaneously.
+    await client.query('SELECT pg_advisory_xact_lock(60120260813)');
+    await client.query(`
     CREATE TABLE IF NOT EXISTS documents (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
@@ -63,7 +69,17 @@ async function ensureSchema(client: PoolClient): Promise<void> {
       image_key TEXT NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS content_bootstrap_state (
+      key TEXT PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
 }
 
 async function runWithInit<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -83,6 +99,22 @@ async function runWithInit<T>(work: (client: PoolClient) => Promise<T>): Promise
 }
 
 async function migrateFromJsonIfNeeded(client: PoolClient): Promise<void> {
+  await client.query('BEGIN');
+
+  try {
+    // A transaction-scoped lock prevents two freshly deployed instances from seeding together.
+    await client.query('SELECT pg_advisory_xact_lock(60120260814)');
+
+    const seedState = await client.query<{ applied: boolean }>(
+      'SELECT EXISTS(SELECT 1 FROM content_bootstrap_state WHERE key = $1) AS applied',
+      [initialSeedKey],
+    );
+
+    if (seedState.rows[0].applied) {
+      await client.query('COMMIT');
+      return;
+    }
+
   const counts = await client.query<{
     documents_count: string;
     news_count: string;
@@ -100,6 +132,8 @@ async function migrateFromJsonIfNeeded(client: PoolClient): Promise<void> {
     Number.parseInt(counts.rows[0].gallery_count, 10) > 0;
 
   if (hasData) {
+    await client.query('INSERT INTO content_bootstrap_state (key) VALUES ($1)', [initialSeedKey]);
+    await client.query('COMMIT');
     return;
   }
 
@@ -109,20 +143,20 @@ async function migrateFromJsonIfNeeded(client: PoolClient): Promise<void> {
     const raw = await readFile(dataFile, 'utf8');
     parsed = JSON.parse(raw) as Partial<ContentStore>;
   } catch {
+    await client.query('ROLLBACK');
     return;
   }
 
   if (!parsed) {
+    await client.query('ROLLBACK');
     return;
   }
 
-  await client.query('BEGIN');
-
-  try {
     for (const item of parsed.documents ?? []) {
       await client.query(
         `INSERT INTO documents (id, title, type, file_url, file_key, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (id) DO NOTHING`,
         [item.id || makeId(), item.title, item.type, item.fileUrl, item.fileKey, item.createdAt],
       );
     }
@@ -136,7 +170,8 @@ async function migrateFromJsonIfNeeded(client: PoolClient): Promise<void> {
 
       await client.query(
         `INSERT INTO news (id, slug, title, summary, content, published_at)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (id) DO NOTHING`,
         [newsId, uniqueSlug, item.title, item.summary, item.content, item.publishedAt],
       );
 
@@ -153,7 +188,8 @@ async function migrateFromJsonIfNeeded(client: PoolClient): Promise<void> {
 
         await client.query(
           `INSERT INTO news_images (id, news_id, image_url, image_key, sort_order, is_cover)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (id) DO NOTHING`,
           [makeId(), newsId, imageUrl, imageKey, index, index === coverIndex],
         );
       }
@@ -162,11 +198,13 @@ async function migrateFromJsonIfNeeded(client: PoolClient): Promise<void> {
     for (const item of parsed.gallery ?? []) {
       await client.query(
         `INSERT INTO gallery (id, title, description, date, location, image_url, image_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (id) DO NOTHING`,
         [item.id || makeId(), item.title, item.description, item.date, item.location, item.imageUrl, item.imageKey],
       );
     }
 
+    await client.query('INSERT INTO content_bootstrap_state (key) VALUES ($1)', [initialSeedKey]);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

@@ -171,7 +171,8 @@
 **[app/lib/contentStore.ts](app/lib/contentStore.ts)**
 
 - PostgreSQL-backed content store for documents, news, news images, and legacy gallery records
-- Auto-creates tables and performs one-time seed migration from `data/content.json` when DB is empty
+- Auto-creates tables and runs a transaction-safe, one-time initial seed from `data/content.json` when a new DB is empty
+- Uses `content_bootstrap_state` plus a PostgreSQL advisory lock, so concurrent first requests cannot seed twice; existing populated DBs are marked without overwriting their content
 - Provides transactional CRUD helpers for admin actions and read helpers for public/admin pages
 - Supports news image ordering and explicit cover image selection (`news_images.sort_order`, `news_images.is_cover`)
 
@@ -378,3 +379,9 @@ Each page includes proper metadata exports with:
 - `app/admin/login/page.tsx` now safely handles missing `searchParams` (`(await searchParams) ?? {}`) so login page rendering cannot crash when query params are absent.
 - `app/admin/login/page.tsx` now derives `errorMessage` defensively and only renders the alert when an actual `type=error` message is present.
 - `app/admin/documents/page.tsx` and `app/admin/news/page.tsx` now use the same defensive `searchParams` fallback to avoid undefined-property runtime errors on admin pages that consume feedback query params.
+
+## Production Database Bootstrap Update (2026-08-14)
+
+- `data/content.json` now contains the captured production CMS seed: six news articles and their associated image metadata, ready for a fresh database.
+- `app/lib/contentStore.ts` creates the CMS schema and safely imports that seed only once per database, recording completion in `content_bootstrap_state`.
+- Bootstrap is runtime initialization on the first server request after deployment, not `next build`, so deployment builds do not require database access.
