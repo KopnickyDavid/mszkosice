@@ -26,7 +26,7 @@
 
 | Component          | Version/Package                                          |
 | ------------------ | -------------------------------------------------------- |
-| **Framework**      | Next.js 16.1.6                                           |
+| **Framework**      | Next.js 16.3.1                                           |
 | **UI Library**     | React 19.2.3                                             |
 | **Language**       | TypeScript 5                                             |
 | **Database**       | PostgreSQL via `pg`                                      |
@@ -35,13 +35,13 @@
 | **Email Service**  | Nodemailer 7.0.13                                        |
 | **Object Storage** | Cloudflare R2 via AWS SDK (`@aws-sdk/client-s3` 3.879.0) |
 | **Calendar API**   | Google Calendar API via `googleapis` 158.0.0             |
-| **Analytics**      | Google Analytics (via @next/third-parties 16.1.6)        |
+| **Analytics**      | Google Analytics (via @next/third-parties 16.3.1)        |
 | **Linting**        | ESLint 9 (Next.js config)                                |
 | **Fonts**          | Google Fonts (Montserrat, Inter)                         |
 
 **Key Dependencies**:
 
-- `@next/third-parties: 16.1.6` - Google Analytics integration
+- `@next/third-parties: 16.3.1` - Google Analytics integration
 - `@aws-sdk/client-s3: 3.879.0` - Cloudflare R2 uploads/deletes for documents and gallery
 - `pg: 8.16.3` - PostgreSQL connection pool and SQL execution for content storage
 - `googleapis: 158.0.0` - Google Calendar synchronization for public events page
