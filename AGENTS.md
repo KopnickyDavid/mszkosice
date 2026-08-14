@@ -384,4 +384,4 @@ Each page includes proper metadata exports with:
 
 - `data/content.json` now contains the captured production CMS seed: six news articles and their associated image metadata, ready for a fresh database.
 - `app/lib/contentStore.ts` creates the CMS schema and safely imports that seed only once per database, recording completion in `content_bootstrap_state`.
-- Bootstrap is runtime initialization on the first server request after deployment, not `next build`, so deployment builds do not require database access.
+- Bootstrap runs at the first database access. Because `/novinky` is statically rendered, it normally occurs during `next build` when `DATABASE_URL` is available; otherwise it runs on the first content request.
