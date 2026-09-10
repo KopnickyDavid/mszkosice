@@ -385,3 +385,11 @@ Each page includes proper metadata exports with:
 - `data/content.json` now contains the captured production CMS seed: six news articles and their associated image metadata, ready for a fresh database.
 - `app/lib/contentStore.ts` creates the CMS schema and safely imports that seed only once per database, recording completion in `content_bootstrap_state`.
 - Bootstrap runs at the first database access. Because `/novinky` is statically rendered, it normally occurs during `next build` when `DATABASE_URL` is available; otherwise it runs on the first content request.
+
+## Editable Website Content CMS (2026-09-10)
+
+- `/admin/content` manages editable copy and optional replacement images for the homepage, `/o-nas`, `/clenovia`, and the calendar-page heading/empty state. Array-backed sections (priorities, About text blocks, timeline points, values, and structure cards) are stored as JSON editor fields with a fixed safe Lucide icon vocabulary.
+- `/admin/team` manages team member name, position, optional photo, deletion, and display order. `/admin/schools` manages school name, optional address, deletion, and display order.
+- `app/lib/contentStore.ts` bootstraps and persists the new PostgreSQL `site_content`, `team_members`, and `schools` tables. Existing public leadership and school data is seeded only when the respective table is empty; existing local portraits remain as public `/Images/...` URLs until replaced.
+- Uploaded replacement content images use the `site-content/` R2 prefix; uploaded team photos use `team/`. Replaced/deleted R2 images are removed after the database update succeeds.
+- `/`, `/o-nas`, and `/clenovia` render CMS content server-side. `/kalendar` uses editable page copy but continues to fetch event data exclusively from Google Calendar via `app/lib/googleCalendar.ts`.

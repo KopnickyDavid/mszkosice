@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { logoutAction } from './actions';
 import { requireAdmin } from '@/app/lib/adminAuth';
-import { readStore } from '@/app/lib/contentStore';
+import { listSchools, listTeamMembers, readStore } from '@/app/lib/contentStore';
 
 export const metadata: Metadata = {
   title: 'Admin dashboard',
@@ -11,11 +11,14 @@ export const metadata: Metadata = {
 
 export default async function AdminDashboardPage() {
   await requireAdmin();
-  const store = await readStore();
+  const [store, teamMembers, schools] = await Promise.all([readStore(), listTeamMembers(), listSchools()]);
 
   const cards = [
     { title: 'Dokumenty', value: store.documents.length, href: '/admin/documents' },
     { title: 'Novinky', value: store.news.length, href: '/admin/news' },
+    { title: 'Obsah webu', value: 'Editovať', href: '/admin/content' },
+    { title: 'Tím a pozície', value: teamMembers.length, href: '/admin/team' },
+    { title: 'Školy', value: schools.length, href: '/admin/schools' },
   ];
 
   return (
@@ -24,7 +27,7 @@ export default async function AdminDashboardPage() {
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-8">
           <div>
             <h1 className="text-4xl font-black font-montserrat text-white uppercase">Admin panel</h1>
-            <p className="text-kosice-gray mt-2">Správa dokumentov a noviniek (články s fotkami).</p>
+            <p className="text-kosice-gray mt-2">Správa dokumentov, noviniek, stránok, tímu a škôl.</p>
           </div>
           <form action={logoutAction}>
             <button className="px-4 py-2 border border-white/20 text-white rounded-lg hover:border-kosice-yellow hover:text-kosice-yellow transition">
@@ -33,7 +36,7 @@ export default async function AdminDashboardPage() {
           </form>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {cards.map((card) => (
             <Link
               key={card.title}

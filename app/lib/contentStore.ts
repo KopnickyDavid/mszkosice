@@ -3,6 +3,14 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Pool, PoolClient } from 'pg';
 import { ContentStore, DocumentItem, DocumentType, GalleryItem, NewsItem } from './types';
+import {
+  normalizeSiteContent,
+  parseOrderedIds,
+  School,
+  siteContentDefaults,
+  SiteContent,
+  TeamMember,
+} from './siteContent';
 
 const dataFile = path.join(process.cwd(), 'data', 'content.json');
 const initialSeedKey = 'initial-content-v1';
@@ -74,6 +82,28 @@ async function ensureSchema(client: PoolClient): Promise<void> {
       key TEXT PRIMARY KEY,
       applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS site_content (
+      key TEXT PRIMARY KEY,
+      value JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS team_members (
+      id TEXT PRIMARY KEY,
+      role TEXT NOT NULL,
+      name TEXT NOT NULL,
+      photo_url TEXT,
+      photo_key TEXT,
+      sort_order INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS schools (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      address TEXT,
+      sort_order INTEGER NOT NULL
+    );
   `);
     await client.query('COMMIT');
   } catch (error) {
@@ -89,6 +119,7 @@ async function runWithInit<T>(work: (client: PoolClient) => Promise<T>): Promise
     if (!initialized) {
       await ensureSchema(client);
       await migrateFromJsonIfNeeded(client);
+      await ensureSiteCmsSeed(client);
       initialized = true;
     }
 
@@ -205,6 +236,97 @@ async function migrateFromJsonIfNeeded(client: PoolClient): Promise<void> {
     }
 
     await client.query('INSERT INTO content_bootstrap_state (key) VALUES ($1)', [initialSeedKey]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
+}
+
+const initialTeamMembers: Array<Omit<TeamMember, 'id' | 'sortOrder'>> = [
+  { role: 'Predseda', name: 'Alex Bathory', photoUrl: '/Images/Alex-Baathory.msz.jpg' },
+  { role: 'Podpredseda 1', name: 'Dávid Kopnický', photoUrl: '/Images/david-kopnicky.jpg' },
+  { role: 'Podpredseda 2', name: 'Michal Struk', photoUrl: '/Images/Michal-Struk.jpg' },
+  { role: 'Zástupca poslancov v predsedníctve 1', name: 'Samuel Chihada' },
+  { role: 'Zástupkyňa poslancov v predsedníctve 2', name: 'Matilda Dittelova' },
+  { role: 'Komisár pre dopravu a infraštruktúru', name: 'Juraj Koterle', photoUrl: '/Images/MSZ1.jpg' },
+  { role: 'Komisárka pre kultúru', name: 'Shara Ilišková', photoUrl: '/Images/Shara-Iliskova.jpg' },
+  { role: 'Komisár pre šport', name: 'Marián Gurega', photoUrl: '/Images/MSZ2.jpg' },
+  { role: 'Riaditeľka PR a komunikácie', name: 'Aurora Uhríková' },
+  { role: 'Riaditeľka projektového riadenia', name: 'Tatiana Holingová' },
+  { role: 'Kontrolór', name: 'Martin Markovič', photoUrl: '/Images/MSZ3.jpg' },
+  { role: 'Riaditeľ techniky a logistiky', name: 'Ján Lazar', photoUrl: '/Images/MS4.jpg' },
+];
+
+const initialSchools: Array<Omit<School, 'id' | 'sortOrder'>> = [
+  { name: 'Evanjelické gymnázium J. A. Komenského', address: 'Škultétyho 10' },
+  { name: 'Gymnázium, Alejová 1', address: 'Alejová 1' },
+  { name: 'Gymnázium Milana Rastislava Štefánika', address: 'Nám. L. Novomeského 4' },
+  { name: 'Gymnázium Park mládeže', address: 'Park mládeže 5' },
+  { name: 'Gymnázium, Poštová 9', address: 'Poštová 9' },
+  { name: 'Gymnázium sv. Tomáša Akvinského', address: 'Zbrojničná 3' },
+  { name: 'Gymnázium Šrobárova 1', address: 'Šrobárova 1' },
+  { name: 'Gymnázium, Trebišovská 12', address: 'Trebišovská 12' },
+  { name: 'Hotelová akadémia', address: 'Južná trieda 10' },
+  { name: 'Obchodná akadémia Polárna', address: 'Polárna 1' },
+  { name: 'Obchodná akadémia, Watsonova 61', address: 'Watsonova 61' },
+  { name: 'Premonštrátske gymnázium', address: 'Kováčska 28' },
+  { name: 'SOŠ beauty služieb', address: 'Gemerská 1' },
+  { name: 'SPŠ elektrotechnická', address: 'Komenského 44' },
+  { name: 'Stredná odborná škola automobilová', address: 'Moldavská cesta 2' },
+  { name: 'Stredná odborná škola priemyselných technológií', address: 'Učňovská 5' },
+  { name: 'Stredná odborná škola technická', address: 'Kukučínova 23' },
+  { name: 'Stredná odborná škola veterinárna', address: 'Nám. mladých poľnohospodárov 2' },
+  { name: 'Stredná odborná škola železničná', address: 'Palackého 14' },
+  { name: 'Stredná priemyselná škola dopravná', address: 'Hlavná 113' },
+  { name: 'Stredná priemyselná škola stavebná a geodetická', address: 'Lermontovova 1' },
+  { name: 'Stredná priemyselná škola strojnícka', address: 'Komenského 2' },
+  { name: 'Stredná športová škola', address: 'Trieda SNP 104' },
+  { name: 'Stredná zdravotnícka škola', address: 'Moyzesova 17' },
+  { name: 'Stredná zdravotnícka škola sv. Alžbety', address: 'Mäsiarska 25' },
+  { name: 'Súkromná škola umeleckého priemyslu filmová', address: 'Petzvalova 2' },
+  { name: 'Súkromná SOŠ ekonomická Košická Akadémia', address: 'Tajovského 15' },
+  { name: 'Súkromná stredná odborná škola ekonomicko-technická', address: 'Postupimská 37' },
+  { name: 'Súkromná stredná odborná škola pedagogická a sociálna', address: 'Požiarnická 1' },
+  { name: 'Súkromná stredná športová škola', address: 'Užhorodská 39' },
+  { name: 'Súkromné gymnázium FUTURUM', address: 'Moyzesova 5' },
+  { name: 'Súkromné gymnázium Katkin park', address: 'Katkin park 2' },
+  { name: 'Súkromné hudobno-dramatické konzervatórium', address: 'Požiarnická 1' },
+  { name: 'Škola umeleckého priemyslu Jakobyho 15', address: 'Jakobyho 15' },
+];
+
+async function ensureSiteCmsSeed(client: PoolClient): Promise<void> {
+  await client.query('BEGIN');
+
+  try {
+    await client.query('SELECT pg_advisory_xact_lock(60120260910)');
+    await client.query(
+      `INSERT INTO site_content (key, value) VALUES ($1, $2::jsonb)
+       ON CONFLICT (key) DO NOTHING`,
+      ['site-content-v1', JSON.stringify(siteContentDefaults)],
+    );
+
+    const teamCount = await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM team_members');
+    if (Number.parseInt(teamCount.rows[0].count, 10) === 0) {
+      for (const [sortOrder, member] of initialTeamMembers.entries()) {
+        await client.query(
+          `INSERT INTO team_members (id, role, name, photo_url, photo_key, sort_order)
+           VALUES ($1, $2, $3, $4, NULL, $5)`,
+          [makeId(), member.role, member.name, member.photoUrl ?? null, sortOrder],
+        );
+      }
+    }
+
+    const schoolCount = await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM schools');
+    if (Number.parseInt(schoolCount.rows[0].count, 10) === 0) {
+      for (const [sortOrder, school] of initialSchools.entries()) {
+        await client.query(
+          'INSERT INTO schools (id, name, address, sort_order) VALUES ($1, $2, $3, $4)',
+          [makeId(), school.name, school.address ?? null, sortOrder],
+        );
+      }
+    }
+
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -582,6 +704,174 @@ export async function writeStore(store: ContentStore): Promise<void> {
         );
       }
 
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
+  });
+}
+
+export async function getSiteContent(): Promise<SiteContent> {
+  return runWithInit(async (client) => {
+    const result = await client.query<{ value: unknown }>('SELECT value FROM site_content WHERE key = $1 LIMIT 1', ['site-content-v1']);
+    return normalizeSiteContent(result.rows[0]?.value ?? siteContentDefaults);
+  });
+}
+
+export async function updateSiteContent(content: SiteContent): Promise<SiteContent> {
+  const normalized = normalizeSiteContent(content);
+
+  return runWithInit(async (client) => {
+    await client.query(
+      `INSERT INTO site_content (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      ['site-content-v1', JSON.stringify(normalized)],
+    );
+    return normalized;
+  });
+}
+
+function teamMemberFromRow(row: {
+  id: string; role: string; name: string; photo_url: string | null; photo_key: string | null; sort_order: number;
+}): TeamMember {
+  return {
+    id: row.id,
+    role: row.role,
+    name: row.name,
+    ...(row.photo_url ? { photoUrl: row.photo_url } : {}),
+    ...(row.photo_key ? { photoKey: row.photo_key } : {}),
+    sortOrder: row.sort_order,
+  };
+}
+
+export async function listTeamMembers(): Promise<TeamMember[]> {
+  return runWithInit(async (client) => {
+    const result = await client.query<{
+      id: string; role: string; name: string; photo_url: string | null; photo_key: string | null; sort_order: number;
+    }>('SELECT id, role, name, photo_url, photo_key, sort_order FROM team_members ORDER BY sort_order ASC, name ASC');
+    return result.rows.map(teamMemberFromRow);
+  });
+}
+
+export async function getTeamMemberById(id: string): Promise<TeamMember | null> {
+  return runWithInit(async (client) => {
+    const result = await client.query<{
+      id: string; role: string; name: string; photo_url: string | null; photo_key: string | null; sort_order: number;
+    }>('SELECT id, role, name, photo_url, photo_key, sort_order FROM team_members WHERE id = $1 LIMIT 1', [id]);
+    return result.rows[0] ? teamMemberFromRow(result.rows[0]) : null;
+  });
+}
+
+export async function createTeamMember(input: Omit<TeamMember, 'id' | 'sortOrder'>): Promise<TeamMember> {
+  return runWithInit(async (client) => {
+    const id = makeId();
+    const next = await client.query<{ next: number }>('SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM team_members');
+    const sortOrder = Number(next.rows[0].next);
+    await client.query(
+      'INSERT INTO team_members (id, role, name, photo_url, photo_key, sort_order) VALUES ($1, $2, $3, $4, $5, $6)',
+      [id, input.role, input.name, input.photoUrl ?? null, input.photoKey ?? null, sortOrder],
+    );
+    return { id, ...input, sortOrder };
+  });
+}
+
+export async function updateTeamMember(id: string, input: Omit<TeamMember, 'id' | 'sortOrder'>): Promise<TeamMember | null> {
+  return runWithInit(async (client) => {
+    const result = await client.query<{
+      id: string; role: string; name: string; photo_url: string | null; photo_key: string | null; sort_order: number;
+    }>(
+      `UPDATE team_members SET role = $2, name = $3, photo_url = $4, photo_key = $5
+       WHERE id = $1 RETURNING id, role, name, photo_url, photo_key, sort_order`,
+      [id, input.role, input.name, input.photoUrl ?? null, input.photoKey ?? null],
+    );
+    return result.rows[0] ? teamMemberFromRow(result.rows[0]) : null;
+  });
+}
+
+export async function deleteTeamMemberById(id: string): Promise<TeamMember | null> {
+  return runWithInit(async (client) => {
+    const result = await client.query<{
+      id: string; role: string; name: string; photo_url: string | null; photo_key: string | null; sort_order: number;
+    }>('DELETE FROM team_members WHERE id = $1 RETURNING id, role, name, photo_url, photo_key, sort_order', [id]);
+    return result.rows[0] ? teamMemberFromRow(result.rows[0]) : null;
+  });
+}
+
+export async function reorderTeamMembers(rawIds: string): Promise<void> {
+  return runWithInit(async (client) => {
+    await client.query('BEGIN');
+    try {
+      const rows = await client.query<{ id: string }>('SELECT id FROM team_members ORDER BY sort_order ASC, name ASC');
+      const ids = parseOrderedIds(rawIds, rows.rows.map((row) => row.id));
+      for (const [sortOrder, id] of ids.entries()) {
+        await client.query('UPDATE team_members SET sort_order = $2 WHERE id = $1', [id, sortOrder]);
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
+  });
+}
+
+function schoolFromRow(row: { id: string; name: string; address: string | null; sort_order: number }): School {
+  return { id: row.id, name: row.name, ...(row.address ? { address: row.address } : {}), sortOrder: row.sort_order };
+}
+
+export async function listSchools(): Promise<School[]> {
+  return runWithInit(async (client) => {
+    const result = await client.query<{ id: string; name: string; address: string | null; sort_order: number }>(
+      'SELECT id, name, address, sort_order FROM schools ORDER BY sort_order ASC, name ASC',
+    );
+    return result.rows.map(schoolFromRow);
+  });
+}
+
+export async function getSchoolById(id: string): Promise<School | null> {
+  return runWithInit(async (client) => {
+    const result = await client.query<{ id: string; name: string; address: string | null; sort_order: number }>(
+      'SELECT id, name, address, sort_order FROM schools WHERE id = $1 LIMIT 1', [id],
+    );
+    return result.rows[0] ? schoolFromRow(result.rows[0]) : null;
+  });
+}
+
+export async function createSchool(input: Omit<School, 'id' | 'sortOrder'>): Promise<School> {
+  return runWithInit(async (client) => {
+    const id = makeId();
+    const next = await client.query<{ next: number }>('SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM schools');
+    const sortOrder = Number(next.rows[0].next);
+    await client.query('INSERT INTO schools (id, name, address, sort_order) VALUES ($1, $2, $3, $4)', [id, input.name, input.address ?? null, sortOrder]);
+    return { id, ...input, sortOrder };
+  });
+}
+
+export async function updateSchool(id: string, input: Omit<School, 'id' | 'sortOrder'>): Promise<School | null> {
+  return runWithInit(async (client) => {
+    const result = await client.query<{ id: string; name: string; address: string | null; sort_order: number }>(
+      'UPDATE schools SET name = $2, address = $3 WHERE id = $1 RETURNING id, name, address, sort_order', [id, input.name, input.address ?? null],
+    );
+    return result.rows[0] ? schoolFromRow(result.rows[0]) : null;
+  });
+}
+
+export async function deleteSchoolById(id: string): Promise<boolean> {
+  return runWithInit(async (client) => {
+    const result = await client.query('DELETE FROM schools WHERE id = $1', [id]);
+    return (result.rowCount ?? 0) > 0;
+  });
+}
+
+export async function reorderSchools(rawIds: string): Promise<void> {
+  return runWithInit(async (client) => {
+    await client.query('BEGIN');
+    try {
+      const rows = await client.query<{ id: string }>('SELECT id FROM schools ORDER BY sort_order ASC, name ASC');
+      const ids = parseOrderedIds(rawIds, rows.rows.map((row) => row.id));
+      for (const [sortOrder, id] of ids.entries()) {
+        await client.query('UPDATE schools SET sort_order = $2 WHERE id = $1', [id, sortOrder]);
+      }
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');

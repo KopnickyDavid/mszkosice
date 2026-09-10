@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Navbar from '../components/navbar';
 import Footer from '../components/footer';
 import { getAllEvents } from '../lib/googleCalendar';
+import { getSiteContent } from '../lib/contentStore';
 
 export const metadata: Metadata = {
   title: 'Kalendár',
@@ -11,20 +12,20 @@ export const metadata: Metadata = {
 export const revalidate = 300;
 
 export default async function CalendarPage() {
-  const events = await getAllEvents();
+  const [events, content] = await Promise.all([getAllEvents(), getSiteContent()]);
   const now = new Date().getTime();
 
   return (
     <main className="min-h-screen bg-kosice-navy font-inter">
       <Navbar />
       <section className="pt-32 pb-12 px-4 max-w-6xl mx-auto">
-        <h1 className="text-5xl md:text-6xl font-black font-montserrat text-white uppercase mb-4">Kalendár</h1>
-        <p className="text-kosice-gray max-w-2xl">Automaticky načítané udalosti z Google Calendar vrátane minulých podujatí.</p>
+        <h1 className="text-5xl md:text-6xl font-black font-montserrat text-white uppercase mb-4">{content.calendar.title}</h1>
+        <p className="text-kosice-gray max-w-2xl">{content.calendar.description}</p>
       </section>
 
       <section className="pb-28 px-4 max-w-6xl mx-auto">
         <div className="space-y-4">
-          {events.length === 0 && <p className="text-kosice-gray">Momentálne nie sú dostupné žiadne udalosti.</p>}
+          {events.length === 0 && <p className="text-kosice-gray">{content.calendar.emptyText}</p>}
           {events.map((event) => (
             <article key={event.id} className="bg-white/5 border border-white/10 rounded-xl p-5">
               <div className="mb-2">
