@@ -2,6 +2,7 @@
 
 import type { ChangeEvent } from 'react';
 import { useMemo, useState } from 'react';
+import ImageFileInput from '../image-file-input';
 
 type FileRef = {
   sourceIndex: number;
@@ -38,13 +39,11 @@ export default function NewsImagesPicker() {
   return (
     <div className="space-y-3">
       <label htmlFor="news-images" className="block text-sm text-kosice-gray">
-        Fotky k článku (voliteľné, môže byť viac)
+        Fotky k článku (voliteľné, môže byť viac; veľké fotky sa automaticky zmenšia)
       </label>
-      <input
+      <ImageFileInput
         id="news-images"
         name="images"
-        type="file"
-        accept="image/jpeg,image/png,image/webp"
         multiple
         onChange={onFilesChange}
         className="w-full px-4 py-3 bg-white/5 border border-white/20 rounded-lg text-white file:mr-4 file:px-3 file:py-2 file:rounded-md file:border-0 file:bg-kosice-yellow file:text-kosice-navy file:font-semibold focus:border-kosice-yellow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kosice-yellow focus-visible:ring-offset-2 focus-visible:ring-offset-kosice-navy"

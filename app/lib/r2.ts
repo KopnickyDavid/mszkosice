@@ -1,7 +1,17 @@
 import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { makeId } from './contentStore';
+import { optimizeImage } from './imageProcessing';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
+/** Raw upload limit for photos; they are compressed before storage, so originals may be large. */
+export const MAX_IMAGE_UPLOAD_SIZE = 25 * 1024 * 1024;
+/** Object keys are random UUIDs and never overwritten, so CDN/browsers may cache them forever. */
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+const EXTENSION_CONTENT_TYPES: Record<string, string> = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+};
 
 function getR2Client(): S3Client {
   const endpoint = process.env.R2_ENDPOINT;
@@ -51,33 +61,64 @@ export async function uploadFileToR2(file: File, folder: string, allowedTypes: s
     throw new Error('Súbor je príliš veľký (max 10 MB).');
   }
 
-  if (!allowedTypes.includes(file.type)) {
+  const extension = file.name.includes('.') ? file.name.split('.').pop() : 'bin';
+  const safeExtension = (extension ?? 'bin').toLowerCase().replace(/[^a-z0-9]/g, '');
+  // Some browsers/OSes (e.g. Windows without Office, Android) send .doc/.docx with an empty or
+  // generic MIME type; fall back to the extension so valid documents are not rejected.
+  const contentType = allowedTypes.includes(file.type)
+    ? file.type
+    : !file.type || file.type === 'application/octet-stream'
+      ? EXTENSION_CONTENT_TYPES[safeExtension]
+      : undefined;
+
+  if (!contentType || !allowedTypes.includes(contentType)) {
     throw new Error('Nepodporovaný typ súboru.');
   }
 
-  const extension = file.name.includes('.') ? file.name.split('.').pop() : 'bin';
-  const safeExtension = (extension ?? 'bin').toLowerCase().replace(/[^a-z0-9]/g, '');
   const key = `${folder}/${makeId()}.${safeExtension || 'bin'}`;
 
   const arrayBuffer = await file.arrayBuffer();
   const body = Buffer.from(arrayBuffer);
 
+  return putObject(key, body, contentType);
+}
+
+async function putObject(key: string, body: Buffer, contentType: string): Promise<{ key: string; url: string }> {
   const client = getR2Client();
   const bucket = getBucket();
+  const publicBaseUrl = getPublicBaseUrl();
 
   await client.send(
     new PutObjectCommand({
       Bucket: bucket,
       Key: key,
       Body: body,
-      ContentType: file.type,
+      ContentType: contentType,
+      CacheControl: IMMUTABLE_CACHE_CONTROL,
     }),
   );
 
   return {
     key,
-    url: `${getPublicBaseUrl()}/${key}`,
+    url: `${publicBaseUrl}/${key}`,
   };
+}
+
+/**
+ * Uploads a photo after server-side compression (EXIF rotation, max 2560 px edge, WebP, metadata stripped).
+ * The format is detected from the file contents, not the browser-reported MIME type.
+ */
+export async function uploadImageToR2(file: File, folder: string): Promise<{ key: string; url: string }> {
+  if (file.size === 0) {
+    throw new Error('Obrázok je prázdny.');
+  }
+
+  if (file.size > MAX_IMAGE_UPLOAD_SIZE) {
+    throw new Error(`Obrázok „${file.name}“ je príliš veľký (max ${MAX_IMAGE_UPLOAD_SIZE / 1024 / 1024} MB).`);
+  }
+
+  const optimized = await optimizeImage(Buffer.from(await file.arrayBuffer()));
+  return putObject(`${folder}/${makeId()}.${optimized.extension}`, optimized.buffer, optimized.contentType);
 }
 
 export async function deleteFileFromR2(key: string): Promise<void> {

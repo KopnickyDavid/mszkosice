@@ -14,9 +14,19 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     return { title: 'Aktualita nenájdená' };
   }
 
+  const cover = item.images?.[item.coverImageIndex ?? 0] ?? item.images?.[0];
+
   return {
     title: item.title,
     description: item.summary,
+    // Cover photo as link preview when an article is shared (Facebook, Instagram, WhatsApp...).
+    openGraph: {
+      title: item.title,
+      description: item.summary,
+      type: 'article',
+      publishedTime: new Date(item.publishedAt).toISOString(),
+      ...(cover ? { images: [{ url: cover, alt: item.title }] } : {}),
+    },
   };
 }
 

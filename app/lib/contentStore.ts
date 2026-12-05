@@ -567,6 +567,81 @@ export async function createNewsRecord(input: {
   });
 }
 
+export async function getNewsById(id: string): Promise<(NewsItem & { images: string[]; imageKeys: string[] }) | null> {
+  return runWithInit(async (client) => {
+    const newsResult = await client.query<{
+      id: string; slug: string; title: string; summary: string; content: string; published_at: string;
+    }>('SELECT id, slug, title, summary, content, published_at FROM news WHERE id = $1 LIMIT 1', [id]);
+    const row = newsResult.rows[0];
+    if (!row) return null;
+
+    const imagesResult = await client.query<{ image_url: string; image_key: string; is_cover: boolean }>(
+      'SELECT image_url, image_key, is_cover FROM news_images WHERE news_id = $1 ORDER BY sort_order ASC, created_at ASC',
+      [id],
+    );
+    const images = imagesResult.rows;
+    const coverIndex = Math.max(0, images.findIndex((image) => image.is_cover));
+
+    return {
+      id: row.id,
+      slug: row.slug,
+      title: row.title,
+      summary: row.summary,
+      content: row.content,
+      images: images.map((image) => image.image_url),
+      imageKeys: images.map((image) => image.image_key),
+      coverImageIndex: images.length > 0 ? coverIndex : undefined,
+      publishedAt: row.published_at,
+    };
+  });
+}
+
+/**
+ * Replaces an article's text, date and full photo list in one transaction. The slug is kept so
+ * shared links keep working. Returns the storage keys that are no longer referenced, or null when
+ * the article does not exist.
+ */
+export async function updateNewsRecord(
+  id: string,
+  input: {
+    title: string;
+    summary: string;
+    content: string;
+    publishedAt: string;
+    images: Array<{ url: string; key: string }>;
+    coverIndex: number;
+  },
+): Promise<{ removedKeys: string[] } | null> {
+  return runWithInit(async (client) => {
+    const safeCoverIndex = input.images.length > 0 ? Math.min(Math.max(0, input.coverIndex), input.images.length - 1) : 0;
+
+    await client.query('BEGIN');
+
+    try {
+      const updated = await client.query(
+        'UPDATE news SET title = $2, summary = $3, content = $4, published_at = $5 WHERE id = $1',
+        [id, input.title, input.summary, input.content, input.publishedAt],
+      );
+
+      if (updated.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+
+      const previous = await client.query<{ image_key: string }>('SELECT image_key FROM news_images WHERE news_id = $1', [id]);
+      await client.query('DELETE FROM news_images WHERE news_id = $1', [id]);
+      await insertNewsImages(client, id, input.images, safeCoverIndex);
+      await client.query('COMMIT');
+
+      const kept = new Set(input.images.map((image) => image.key));
+      return { removedKeys: previous.rows.map((row) => row.image_key).filter((key) => key && !kept.has(key)) };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
+  });
+}
+
 export async function deleteNewsById(id: string): Promise<{ imageKeys: string[] } | null> {
   return runWithInit(async (client) => {
     await client.query('BEGIN');

@@ -3,6 +3,7 @@ import { createNewsAction, deleteNewsAction } from '../actions';
 import { requireAdmin } from '@/app/lib/adminAuth';
 import { readStore } from '@/app/lib/contentStore';
 import NewsImagesPicker from './news-images-picker';
+import ConfirmSubmitButton from '../confirm-submit-button';
 
 export default async function AdminNewsPage({
   searchParams,
@@ -19,7 +20,7 @@ export default async function AdminNewsPage({
     <main className="min-h-screen bg-kosice-navy px-4 py-10">
       <div className="max-w-5xl mx-auto">
         <h1 className="text-3xl font-black font-montserrat text-white uppercase mb-2">Admin • Novinky</h1>
-        <p className="text-kosice-gray mb-8">Publikovanie článkov: nadpis, text a voliteľne viac fotiek.</p>
+        <p className="text-kosice-gray mb-8">Publikovanie a úprava článkov: nadpis, text a voliteľne viac fotiek.</p>
 
         {message && (
           <div
@@ -65,10 +66,11 @@ export default async function AdminNewsPage({
                 <p className="text-kosice-gray/70 text-xs mt-2">{new Date(item.publishedAt).toLocaleDateString('sk-SK')}</p>
               </div>
               <div className="flex gap-4">
+                <Link href={`/admin/news/${item.id}`} className="text-kosice-yellow text-sm font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kosice-yellow focus-visible:ring-offset-2 focus-visible:ring-offset-kosice-navy rounded">Upraviť</Link>
                 <Link href={`/novinky/${item.slug}`} className="text-kosice-yellow text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kosice-yellow focus-visible:ring-offset-2 focus-visible:ring-offset-kosice-navy rounded">Zobraziť</Link>
-                <form action={deleteNewsAction} {...{'onsubmit':"return confirm('Naozaj chcete zmazať túto novinku? Skopírujte alebo zálohujte obsah pred zmazaním.')"}}>
+                <form action={deleteNewsAction}>
                   <input type="hidden" name="id" value={item.id} />
-                  <button className="text-red-300 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 focus-visible:ring-offset-2 focus-visible:ring-offset-kosice-navy rounded">Zmazať</button>
+                  <ConfirmSubmitButton confirmMessage="Naozaj chcete zmazať túto novinku? Skopírujte alebo zálohujte obsah pred zmazaním." className="text-red-300 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 focus-visible:ring-offset-2 focus-visible:ring-offset-kosice-navy rounded">Zmazať</ConfirmSubmitButton>
                 </form>
               </div>
             </div>

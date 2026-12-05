@@ -3,7 +3,8 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { clearAdminSession, requireAdmin, setAdminSession, validateAdminCredentials } from '@/app/lib/adminAuth';
-import { deleteFileFromR2, uploadFileToR2 } from '@/app/lib/r2';
+import { deleteFileFromR2, uploadFileToR2, uploadImageToR2 } from '@/app/lib/r2';
+import { parseLocalDateTime } from '@/app/lib/datetime';
 import {
   createSchool,
   createDocumentRecord,
@@ -17,14 +18,17 @@ import {
   deleteTeamMemberById,
   getDocumentById,
   getGalleryById,
+  getNewsById,
   getSiteContent,
   getTeamMemberById,
   reorderSchools,
   reorderTeamMembers,
   updateSchool,
   updateSiteContent,
+  updateNewsRecord,
   updateTeamMember,
 } from '@/app/lib/contentStore';
+import { parseNewsImagePlan } from '@/app/lib/newsImagePlan';
 import { DocumentType } from '@/app/lib/types';
 import type { ContentImage, SiteContent } from '@/app/lib/siteContent';
 
@@ -133,7 +137,31 @@ function revalidateSiteContentPaths(): void {
 }
 
 async function deleteFilesBestEffort(keys: string[]): Promise<void> {
-  await Promise.allSettled([...new Set(keys.filter(Boolean))].map((key) => deleteFileFromR2(key)));
+  const results = await Promise.allSettled([...new Set(keys.filter(Boolean))].map((key) => deleteFileFromR2(key)));
+  for (const result of results) {
+    if (result.status === 'rejected') console.error('R2 cleanup failed:', result.reason);
+  }
+}
+
+/** Uploads all images or none: if one fails, the ones already stored are removed again. */
+async function uploadImagesAllOrNothing(files: File[], folder: string): Promise<Array<{ key: string; url: string }>> {
+  const results = await Promise.allSettled(files.map((file) => uploadImageToR2(file, folder)));
+  const uploaded = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+  const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+
+  if (failure) {
+    await deleteFilesBestEffort(uploaded.map((image) => image.key));
+    throw failure.reason instanceof Error ? failure.reason : new Error('Nahrávanie obrázkov zlyhalo.');
+  }
+
+  return uploaded;
+}
+
+function revalidateNewsPaths(): void {
+  // 'layout' also refreshes the cached /novinky/[slug] detail pages (deleted articles must 404).
+  revalidatePath('/novinky', 'layout');
+  revalidatePath('/spravy', 'layout');
+  revalidatePath('/admin/news');
 }
 
 export async function loginAction(formData: FormData): Promise<void> {
@@ -172,18 +200,24 @@ export async function updateSiteContentAction(formData: FormData): Promise<void>
       { current: previous.about.visionImage, file: aboutVision.file, remove: aboutVision.remove, apply: (image) => { next.about.visionImage = image; } },
     ];
     const oldKeys: string[] = [];
+    const withFiles = imageFields.filter((field) => field.file);
+    const uploaded = await uploadImagesAllOrNothing(withFiles.map((field) => field.file as File), 'site-content');
 
-    for (const { current, file, remove, apply } of imageFields) {
-      if (file) {
-        const uploaded = await uploadFileToR2(file, 'site-content', ['image/jpeg', 'image/png', 'image/webp']);
-        apply({ url: uploaded.url, key: uploaded.key });
-        if (current.key) oldKeys.push(current.key);
-      } else if (remove && current.key) {
-        oldKeys.push(current.key);
-      }
+    withFiles.forEach(({ current, apply }, index) => {
+      apply({ url: uploaded[index].url, key: uploaded[index].key });
+      if (current.key) oldKeys.push(current.key);
+    });
+
+    for (const { current, file, remove } of imageFields) {
+      if (!file && remove && current.key) oldKeys.push(current.key);
     }
 
-    await updateSiteContent(next);
+    try {
+      await updateSiteContent(next);
+    } catch (error) {
+      await deleteFilesBestEffort(uploaded.map((image) => image.key));
+      throw error;
+    }
     await deleteFilesBestEffort(oldKeys);
     revalidateSiteContentPaths();
     redirect(toAdminUrl('/admin/content', 'success', 'Obsah webu bol uložený.'));
@@ -201,10 +235,13 @@ export async function createTeamMemberAction(formData: FormData): Promise<void> 
     const name = textValue(formData, 'name');
     const photo = formData.get('photo');
     if (!role || !name) redirect(toAdminUrl('/admin/team', 'error', 'Vyplňte pozíciu aj meno.'));
-    const uploaded = photo instanceof File && photo.size > 0
-      ? await uploadFileToR2(photo, 'team', ['image/jpeg', 'image/png', 'image/webp'])
-      : null;
-    await createTeamMember({ role, name, ...(uploaded ? { photoUrl: uploaded.url, photoKey: uploaded.key } : {}) });
+    const uploaded = photo instanceof File && photo.size > 0 ? await uploadImageToR2(photo, 'team') : null;
+    try {
+      await createTeamMember({ role, name, ...(uploaded ? { photoUrl: uploaded.url, photoKey: uploaded.key } : {}) });
+    } catch (error) {
+      if (uploaded) await deleteFilesBestEffort([uploaded.key]);
+      throw error;
+    }
     revalidateSiteContentPaths();
     redirect(toAdminUrl('/admin/team', 'success', 'Člen tímu bol pridaný.'));
   } catch (error) {
@@ -224,15 +261,18 @@ export async function updateTeamMemberAction(formData: FormData): Promise<void> 
     if (!id || !role || !name) redirect(toAdminUrl('/admin/team', 'error', 'Vyplňte pozíciu aj meno.'));
     const existing = await getTeamMemberById(id);
     if (!existing) redirect(toAdminUrl('/admin/team', 'error', 'Člen tímu sa nenašiel.'));
-    const uploaded = photo instanceof File && photo.size > 0
-      ? await uploadFileToR2(photo, 'team', ['image/jpeg', 'image/png', 'image/webp'])
-      : null;
-    const result = await updateTeamMember(id, {
-      role,
-      name,
-      photoUrl: uploaded ? uploaded.url : removePhoto ? undefined : existing.photoUrl,
-      photoKey: uploaded ? uploaded.key : removePhoto ? undefined : existing.photoKey,
-    });
+    const uploaded = photo instanceof File && photo.size > 0 ? await uploadImageToR2(photo, 'team') : null;
+    let result: Awaited<ReturnType<typeof updateTeamMember>> = null;
+    try {
+      result = await updateTeamMember(id, {
+        role,
+        name,
+        photoUrl: uploaded ? uploaded.url : removePhoto ? undefined : existing.photoUrl,
+        photoKey: uploaded ? uploaded.key : removePhoto ? undefined : existing.photoKey,
+      });
+    } finally {
+      if (!result && uploaded) await deleteFilesBestEffort([uploaded.key]);
+    }
     if (!result) throw new Error('Člen tímu sa nenašiel.');
     if ((uploaded || removePhoto) && existing.photoKey) await deleteFilesBestEffort([existing.photoKey]);
     revalidateSiteContentPaths();
@@ -350,12 +390,17 @@ export async function createDocumentAction(formData: FormData): Promise<void> {
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     ]);
 
-    await createDocumentRecord({
-      title,
-      type,
-      fileUrl: uploaded.url,
-      fileKey: uploaded.key,
-    });
+    try {
+      await createDocumentRecord({
+        title,
+        type,
+        fileUrl: uploaded.url,
+        fileKey: uploaded.key,
+      });
+    } catch (error) {
+      await deleteFilesBestEffort([uploaded.key]);
+      throw error;
+    }
     revalidatePath('/dokumenty');
     revalidatePath('/admin/documents');
     redirect(toAdminUrl('/admin/documents', 'success', 'Dokument bol úspešne nahraný.'));
@@ -382,7 +427,7 @@ export async function deleteDocumentAction(formData: FormData): Promise<void> {
     }
 
     await deleteDocumentById(id);
-    await deleteFileFromR2(found.fileKey);
+    await deleteFilesBestEffort([found.fileKey]);
 
     revalidatePath('/dokumenty');
     revalidatePath('/admin/documents');
@@ -414,38 +459,104 @@ export async function createNewsAction(formData: FormData): Promise<void> {
     const orderedFiles = order.map((sourceIndex) => ({ sourceIndex, file: rawImageFiles[sourceIndex] }));
     const coverSourceIndex = Number.parseInt(coverSourceIndexRaw, 10);
 
-    const uploadedImages = await Promise.all(
-      orderedFiles.map(({ file }) => uploadFileToR2(file, 'news', ['image/jpeg', 'image/png', 'image/webp'])),
-    );
-
     const selectedCoverIndex = orderedFiles.findIndex((entry) => entry.sourceIndex === coverSourceIndex);
 
     let publishedAt: string | undefined = undefined;
     if (rawPublishedAt) {
-      // Browser sends datetime-local in local time (e.g. "2026-06-07T12:34").
-      const parsed = new Date(rawPublishedAt);
-      if (!Number.isNaN(parsed.getTime())) {
-        publishedAt = parsed.toISOString();
+      // Browser sends datetime-local as Slovak wall-clock time (e.g. "2026-06-07T12:34"); the server runs in UTC.
+      publishedAt = parseLocalDateTime(rawPublishedAt);
+      if (!publishedAt) {
+        const parsed = new Date(rawPublishedAt);
+        if (!Number.isNaN(parsed.getTime())) publishedAt = parsed.toISOString();
       }
     }
 
-    await createNewsRecord({
-      title,
-      summary,
-      content,
-      images: uploadedImages.map((image) => ({ url: image.url, key: image.key })),
-      coverIndex: selectedCoverIndex >= 0 ? selectedCoverIndex : 0,
-      publishedAt,
-    });
+    const uploadedImages = await uploadImagesAllOrNothing(orderedFiles.map(({ file }) => file), 'news');
 
-    revalidatePath('/novinky');
-    revalidatePath('/spravy');
-    revalidatePath('/admin/news');
+    try {
+      await createNewsRecord({
+        title,
+        summary,
+        content,
+        images: uploadedImages.map((image) => ({ url: image.url, key: image.key })),
+        coverIndex: selectedCoverIndex >= 0 ? selectedCoverIndex : 0,
+        publishedAt,
+      });
+    } catch (error) {
+      await deleteFilesBestEffort(uploadedImages.map((image) => image.key));
+      throw error;
+    }
+
+    revalidateNewsPaths();
     redirect(toAdminUrl('/admin/news', 'success', 'Novinka bola publikovaná.'));
   } catch (error) {
     rethrowRedirectError(error);
     const message = error instanceof Error ? error.message : 'Publikovanie novinky zlyhalo.';
     redirect(toAdminUrl('/admin/news', 'error', message));
+  }
+}
+
+export async function updateNewsAction(formData: FormData): Promise<void> {
+  const id = textValue(formData, 'id');
+  const editUrl = id ? `/admin/news/${encodeURIComponent(id)}` : '/admin/news';
+
+  try {
+    await requireAdmin();
+
+    const title = textValue(formData, 'title');
+    const summary = textValue(formData, 'summary');
+    const content = textValue(formData, 'content');
+    const rawPublishedAt = textValue(formData, 'publishedAt');
+    const newFiles = formData.getAll('newImages').filter((value): value is File => value instanceof File && value.size > 0);
+
+    if (!id) {
+      redirect(toAdminUrl('/admin/news', 'error', 'Chýba identifikátor novinky.'));
+    }
+
+    if (!title || !summary || !content) {
+      redirect(toAdminUrl(editUrl, 'error', 'Vyplňte nadpis, úvod aj text článku.'));
+    }
+
+    const existing = await getNewsById(id);
+    if (!existing) {
+      redirect(toAdminUrl('/admin/news', 'error', 'Novinka sa nenašla.'));
+    }
+
+    // An empty date field keeps the original publication date.
+    let publishedAt = new Date(existing.publishedAt).toISOString();
+    if (rawPublishedAt) {
+      const parsed = parseLocalDateTime(rawPublishedAt);
+      if (!parsed) redirect(toAdminUrl(editUrl, 'error', 'Neplatný dátum publikácie.'));
+      publishedAt = parsed;
+    }
+
+    const plan = parseNewsImagePlan(textValue(formData, 'imagePlan'), textValue(formData, 'coverPosition'), existing.imageKeys, newFiles.length);
+    const urlByKey = new Map(existing.imageKeys.map((key, index) => [key, existing.images[index]]));
+    const newIndices = plan.entries.flatMap((entry) => (entry.type === 'new' ? [entry.index] : []));
+    const uploaded = await uploadImagesAllOrNothing(newIndices.map((index) => newFiles[index]), 'news');
+    const uploadedByIndex = new Map(newIndices.map((index, position) => [index, uploaded[position]]));
+
+    const images = plan.entries.map((entry) =>
+      entry.type === 'existing'
+        ? { key: entry.key, url: urlByKey.get(entry.key) ?? '' }
+        : (uploadedByIndex.get(entry.index) as { key: string; url: string }),
+    );
+
+    let result: Awaited<ReturnType<typeof updateNewsRecord>> = null;
+    try {
+      result = await updateNewsRecord(id, { title, summary, content, publishedAt, images, coverIndex: plan.coverPosition });
+    } finally {
+      if (!result) await deleteFilesBestEffort(uploaded.map((image) => image.key));
+    }
+    if (!result) throw new Error('Novinka sa nenašla.');
+
+    await deleteFilesBestEffort(result.removedKeys);
+    revalidateNewsPaths();
+    redirect(toAdminUrl(editUrl, 'success', 'Novinka bola upravená.'));
+  } catch (error) {
+    rethrowRedirectError(error);
+    const message = error instanceof Error ? error.message : 'Úprava novinky zlyhala.';
+    redirect(toAdminUrl(editUrl, 'error', message));
   }
 }
 
@@ -464,13 +575,9 @@ export async function deleteNewsAction(formData: FormData): Promise<void> {
       redirect(toAdminUrl('/admin/news', 'error', 'Novinka sa nenašla.'));
     }
 
-    if (deleted.imageKeys.length > 0) {
-      await Promise.all(deleted.imageKeys.map((key) => deleteFileFromR2(key)));
-    }
+    await deleteFilesBestEffort(deleted.imageKeys);
 
-    revalidatePath('/novinky');
-    revalidatePath('/spravy');
-    revalidatePath('/admin/news');
+    revalidateNewsPaths();
     redirect(toAdminUrl('/admin/news', 'success', 'Novinka bola zmazaná.'));
   } catch (error) {
     rethrowRedirectError(error);
@@ -497,16 +604,21 @@ export async function createGalleryAction(formData: FormData): Promise<void> {
       redirect(toAdminUrl('/admin/gallery', 'error', 'Priložte platný obrázok.'));
     }
 
-    const uploaded = await uploadFileToR2(file, 'gallery', ['image/jpeg', 'image/png', 'image/webp']);
+    const uploaded = await uploadImageToR2(file, 'gallery');
 
-    await createGalleryRecord({
-      title,
-      description,
-      date,
-      location,
-      imageUrl: uploaded.url,
-      imageKey: uploaded.key,
-    });
+    try {
+      await createGalleryRecord({
+        title,
+        description,
+        date,
+        location,
+        imageUrl: uploaded.url,
+        imageKey: uploaded.key,
+      });
+    } catch (error) {
+      await deleteFilesBestEffort([uploaded.key]);
+      throw error;
+    }
 
     revalidatePath('/novinky');
     revalidatePath('/galeria');
@@ -535,7 +647,7 @@ export async function deleteGalleryAction(formData: FormData): Promise<void> {
     }
 
     await deleteGalleryById(id);
-    await deleteFileFromR2(found.imageKey);
+    await deleteFilesBestEffort([found.imageKey]);
 
     revalidatePath('/novinky');
     revalidatePath('/galeria');

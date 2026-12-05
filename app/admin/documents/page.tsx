@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { createDocumentAction, deleteDocumentAction } from '../actions';
 import { requireAdmin } from '@/app/lib/adminAuth';
 import { readStore } from '@/app/lib/contentStore';
+import ConfirmSubmitButton from '../confirm-submit-button';
 
 const typeLabels = {
   statut: 'Štatút',
@@ -40,13 +41,13 @@ export default async function AdminDocumentsPage({
 
         <form action={createDocumentAction} className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4 mb-8">
           <div>
-            <label className="block text-sm text-kosice-gray mb-1">Názov dokumentu</label>
-            <input name="title" required className="w-full px-4 py-3 bg-white/5 border border-white/20 rounded-lg text-white" />
+            <label htmlFor="document-title" className="block text-sm text-kosice-gray mb-1">Názov dokumentu</label>
+            <input id="document-title" name="title" required className="w-full px-4 py-3 bg-white/5 border border-white/20 rounded-lg text-white" />
           </div>
 
           <div>
-            <label className="block text-sm text-kosice-gray mb-1">Typ</label>
-            <select name="type" defaultValue="uznesenie" className="w-full px-4 py-3 bg-kosice-navy border border-white/20 rounded-lg text-white">
+            <label htmlFor="document-type" className="block text-sm text-kosice-gray mb-1">Typ</label>
+            <select id="document-type" name="type" defaultValue="uznesenie" className="w-full px-4 py-3 bg-kosice-navy border border-white/20 rounded-lg text-white">
               <option value="statut">Štatút</option>
               <option value="uznesenie">Uznesenie</option>
               <option value="iny">Iné</option>
@@ -54,8 +55,8 @@ export default async function AdminDocumentsPage({
           </div>
 
           <div>
-            <label className="block text-sm text-kosice-gray mb-1">Súbor</label>
-            <input name="file" type="file" required accept=".pdf,.doc,.docx" className="w-full text-sm text-kosice-gray" />
+            <label htmlFor="document-file" className="block text-sm text-kosice-gray mb-1">Súbor (PDF, DOC, DOCX, max 10 MB)</label>
+            <input id="document-file" name="file" type="file" required accept=".pdf,.doc,.docx" className="w-full text-sm text-kosice-gray" />
           </div>
 
           <button className="px-5 py-2 bg-kosice-yellow text-kosice-navy font-bold rounded-lg">Nahrať dokument</button>
@@ -76,7 +77,7 @@ export default async function AdminDocumentsPage({
               </div>
               <form action={deleteDocumentAction}>
                 <input type="hidden" name="id" value={item.id} />
-                <button className="px-4 py-2 border border-red-400/50 text-red-300 rounded-lg">Zmazať</button>
+                <ConfirmSubmitButton confirmMessage={`Naozaj chcete zmazať dokument ${item.title}?`} className="px-4 py-2 border border-red-400/50 text-red-300 rounded-lg">Zmazať</ConfirmSubmitButton>
               </form>
             </div>
           ))}

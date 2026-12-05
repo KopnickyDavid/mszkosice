@@ -66,6 +66,10 @@
 | `/admin`           | `app/admin/page.tsx`           | **Admin Dashboard** | Overview counts and navigation to content management pages                                                                                             |
 | `/admin/documents` | `app/admin/documents/page.tsx` | **Admin Documents** | Upload/delete documents to Cloudflare R2                                                                                                               |
 | `/admin/news`      | `app/admin/news/page.tsx`      | **Admin Novinky**   | Create/delete editorial articles with title, article text, and optional multiple photos                                                                |
+| `/admin/news/[id]` | `app/admin/news/[id]/page.tsx` | **Admin Edit News** | Edit an article: title, intro, text, date, photos (reorder, cover, remove/restore, add new); slug stays unchanged                                     |
+| `/admin/content`   | `app/admin/content/page.tsx`   | **Admin Content**   | Edit homepage / About / members / calendar texts and 3 site images                                                                                     |
+| `/admin/team`      | `app/admin/team/page.tsx`      | **Admin Team**      | Add/edit/reorder/delete team members with optional photo                                                                                               |
+| `/admin/schools`   | `app/admin/schools/page.tsx`   | **Admin Schools**   | Add/edit/reorder/delete participating schools                                                                                                          |
 | `/admin/press`     | `app/admin/press/page.tsx`     | **Legacy Redirect** | Redirects to `/admin/news`                                                                                                                             |
 | `/admin/gallery`   | `app/admin/gallery/page.tsx`   | **Legacy Redirect** | Redirects to `/admin/news`                                                                                                                             |
 
@@ -178,7 +182,8 @@
 **[app/lib/r2.ts](app/lib/r2.ts)**
 
 - Cloudflare R2 upload/delete abstraction via S3-compatible client
-- File validation (type allowlist + 10 MB size limit)
+- File validation (type allowlist + 10 MB size limit) for documents via `uploadFileToR2`
+- `uploadImageToR2` for all photos: up to 25 MB raw, compressed by `app/lib/imageProcessing.ts` before storage; every object is stored with `Cache-Control: public, max-age=31536000, immutable` (keys are random UUIDs)
 
 **[app/lib/googleCalendar.ts](app/lib/googleCalendar.ts)**
 
@@ -249,6 +254,9 @@ npm start
 
 # Linting & code quality
 npm run lint
+
+# Unit tests (node:test, Node >= 22.18 for native TS stripping): image compression + date parsing
+npm test
 ```
 
 ---
@@ -378,3 +386,32 @@ Each page includes proper metadata exports with:
 - `app/admin/login/page.tsx` now safely handles missing `searchParams` (`(await searchParams) ?? {}`) so login page rendering cannot crash when query params are absent.
 - `app/admin/login/page.tsx` now derives `errorMessage` defensively and only renders the alert when an actual `type=error` message is present.
 - `app/admin/documents/page.tsx` and `app/admin/news/page.tsx` now use the same defensive `searchParams` fallback to avoid undefined-property runtime errors on admin pages that consume feedback query params.
+
+## Image Upload & Admin Reliability Fixes (2026-12-05)
+
+- **Root cause of low-quality images:** Server Actions had Next.js' default 1 MB body limit, so every photo had to be shrunk by hand (all live R2 images were < 1 MB). `next.config.ts` now sets `experimental.serverActions.bodySizeLimit` and `experimental.proxyClientMaxBodySize` to `60mb` (the proxy cap must match because `proxy.ts` matches `/admin/*`; otherwise bodies over 10 MB are truncated).
+- `app/lib/imageProcessing.ts` (`sharp`, now a direct dependency) normalizes every uploaded photo: EXIF auto-rotate, max 2560 px longest edge (no upscaling), WebP q82, metadata/GPS stripped, transparency kept. Input format is detected from bytes: JPEG, PNG, WebP, AVIF (reported by sharp as `heif` + `av1`), TIFF, GIF (first frame). HEIC (detected by its `ftyp` brand; the bundled libvips cannot decode HEVC) and SVG are rejected with a Slovak message. Raw photo limit 25 MiB per file.
+- `app/admin/image-file-input.tsx` (client) is used for every admin photo input (news, team, site content). It downscales large photos in the browser (2560 px JPEG q0.9; files <= 1.5 MB and PNGs <= 15 MB are sent untouched), keeps file order, disables the form's submit buttons while processing and falls back to the original file on failure.
+- All image call sites in `app/admin/actions.ts` use `uploadImageToR2`. Multi-image uploads are all-or-nothing (`uploadImagesAllOrNothing`), and newly uploaded objects are deleted again when the DB write fails (news, team, site content, documents, gallery). R2 deletes after a successful DB delete are best-effort (logged), so a CDN hiccup no longer reports an error for a deleted item.
+- News cache: `/novinky`, `/`, `/clenovia`, `/o-nas`, `/dokumenty` are statically prerendered (live responses: `x-nextjs-cache: HIT`, `s-maxage=31536000`) and refreshed only by `revalidatePath` in admin actions. `revalidateNewsPaths()` revalidates `/novinky` and `/spravy` with the `'layout'` scope so any nested route under them is refreshed too (`/novinky/[slug]` is currently dynamic `ƒ`, so this is defensive).
+- `app/lib/datetime.ts` `parseLocalDateTime` interprets the news `datetime-local` value as Europe/Bratislava time (the server runs in UTC, which previously shifted dates by 1-2 h); unparseable values fall back to the old `new Date()` behaviour.
+- `app/admin/confirm-submit-button.tsx` replaces the old string `onsubmit` attribute (dropped by React, so deletes had no confirmation). Used for deleting news, documents, team members and schools.
+- `next.config.ts` `images.qualities` is `[75, 90]`; the article lightbox uses `quality={90}`.
+- Backward compatible: no schema change, existing `.jpg`/`.png` R2 objects and local `/Images/...` team photos keep working; new uploads are stored as `.webp`.
+- Verified 2026-12-05 end-to-end against local Postgres + MinIO (`next build` + `next start`): 4-photo article (50.8 MB picked → 7.3 MB sent → WebP ≤2560 px), raw 15 MB and 25.8 MB uploads without browser compression, EXIF-rotated photo stored upright, cover/order kept, date stored in UTC correctly, delete confirm (Cancel keeps item), delete removes R2 objects and detail page 404s, HEIC + valid photo in one post leaves no orphaned objects/rows, team photo replace deletes old object, delete during storage outage still succeeds.
+
+## Article Editing & Audit Fixes (2026-12-05)
+
+- New `/admin/news/[id]` edit page (`app/admin/news/[id]/page.tsx`, linked as `Upraviť` from `/admin/news`) with client photo manager `app/admin/news/news-images-editor.tsx`. The form posts `imagePlan` (JSON, ordered `{type:'existing',key}` / `{type:'new',index}` into the `newImages` file input) and `coverPosition`.
+- `updateNewsAction` (`app/admin/actions.ts`): validates the plan with `app/lib/newsImagePlan.ts` `parseNewsImagePlan` (keys of other articles, duplicates and out-of-range indices are dropped; invalid JSON keeps current photos), uploads new photos all-or-nothing, saves via `contentStore.updateNewsRecord` (one transaction, slug unchanged), then best-effort deletes photos no longer referenced. An empty date keeps the original publication date. Old low-res photos can now be replaced without deleting the article.
+- `contentStore.getNewsById` returns one article with ordered image URLs/keys.
+- `app/lib/datetime.ts` `formatLocalDateTime` pre-fills the edit form in Europe/Bratislava time.
+- `/novinky/[slug]` metadata now includes `openGraph` (type article, published time, cover photo as share preview).
+- Documents: `uploadFileToR2` accepts `.pdf/.doc/.docx` sent with an empty or `application/octet-stream` MIME type (common on Windows without Office and Android) by falling back to the extension, and stores the correct Content-Type. Document form labels are now linked to inputs (`htmlFor`/`id`).
+- Verified end-to-end locally: legacy (content.json-migrated) article edited (remove, reorder, add 2 new photos, cover, title, date); HEIC in edit changes nothing and leaves no orphaned objects; removing all photos deletes the objects; empty date keeps the original; empty title rejected; unknown id 404; DOCX with empty MIME uploads.
+- `npm test`: 36 tests (image processing, dates, image plan, contact form).
+
+## Contact Form Hardening (2026-12-05, pending user decision to keep)
+
+- `app/lib/sendEmail.ts` is no longer a `'use server'` export (it was callable from any browser with arbitrary recipient/body = spam relay, and logged `SMTP_SERVER_PASSWORD` on SMTP errors). It now exposes `sendContactEmail()` with fixed recipient `msz.kosice@gmail.com`, `replyTo` = visitor, Gmail transport via `service: 'gmail'` (same effective host/port as before).
+- `app/kontakt/actions.ts` `submitContactForm` (used via `useActionState` in `app/kontakt/contactform.tsx`): validation + length limits + CR/LF stripping (`app/lib/contactForm.ts`), HTML escaping, hidden honeypot field `website`, visible success/error message, typed values kept after an error.
